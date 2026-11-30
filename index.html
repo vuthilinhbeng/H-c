@@ -112,9 +112,14 @@ function speakCard(id) {
 }
 
 // ===================== Online lookup =====================
+function fetchT(url, ms = 8000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  return fetch(url, { signal: ctl.signal }).finally(() => clearTimeout(timer));
+}
 async function lookupDict(word) {
   try {
-    const r = await fetch('https://api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(word.toLowerCase()));
+    const r = await fetchT('https://api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(word.toLowerCase()));
     if (!r.ok) return {};
     const data = await r.json();
     let ipa = '', audio = '';
@@ -132,7 +137,7 @@ async function lookupDict(word) {
 }
 async function translateEnVi(word) {
   try {
-    const r = await fetch('https://api.mymemory.translated.net/get?langpair=en|vi&q=' + encodeURIComponent(word));
+    const r = await fetchT('https://api.mymemory.translated.net/get?langpair=en|vi&q=' + encodeURIComponent(word));
     const d = await r.json();
     const t = d?.responseData?.translatedText || '';
     if (!t || /MYMEMORY|QUERY LENGTH/i.test(t) || t.toLowerCase() === word.toLowerCase()) return '';
@@ -348,15 +353,18 @@ async function createSet() {
     s = { id: uid(), name, cards: [], created: Date.now() };
     sets.unshift(s);
   }
-  $('#btnCreate').disabled = true;
-  const st = $('#status');
-  st.textContent = 'Đang lấy phiên âm, âm thanh và nghĩa...';
-  await enrich(cards, (d, n) => st.textContent = `Đang lấy phiên âm, âm thanh và nghĩa... ${d}/${n}`);
+  // lưu ngay, rồi mới lấy phiên âm / nghĩa chạy ngầm
   s.cards.push(...cards);
   save();
-  const missing = cards.filter(c => !c.vi).length;
-  if (missing) alert(`${missing} từ chưa có nghĩa tiếng Việt (không dịch được). Bạn sửa trực tiếp trong danh sách nhé.`);
   go('set', { setId: s.id, tab: 'list' });
+  const st = () => $('#status');
+  const msg = t => { if (st()) st().textContent = t; };
+  msg('Đã lưu. Đang lấy phiên âm, âm thanh và nghĩa...');
+  await enrich(cards, (d, n) => { save(); msg(`Đã lưu. Đang lấy phiên âm, âm thanh và nghĩa... ${d}/${n}`); });
+  save();
+  if (state.view === 'set' && state.setId === s.id && state.tab === 'list') render();
+  const missing = cards.filter(c => !c.vi).length;
+  msg(missing ? `${missing} từ chưa có nghĩa tiếng Việt (không dịch được). Bạn gõ nghĩa vào ô trống bên dưới nhé.` : '');
 }
 
 function renderSet(app) {
@@ -628,6 +636,8 @@ function importAll(input) {
   r.readAsText(f);
 }
 
+// xin trình duyệt giữ dữ liệu lâu dài, không tự dọn
+try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 seedSets();
 render();
 </script>
