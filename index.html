@@ -107,7 +107,10 @@ function mergeData(a, b) {
     const cur = map.get(s.id);
     if (!cur || (s.updated || 0) > (cur.updated || 0)) map.set(s.id, s);
   }
-  const out = [...map.values()].filter(s => !(del[s.id] >= (s.updated || 0)));
+  let out = [...map.values()].filter(s => !(del[s.id] >= (s.updated || 0)));
+  // bộ có sẵn chưa sửa mà trùng tên với bộ bạn tự tạo (ví dụ ở máy nhà) → bỏ bộ có sẵn
+  const ownNames = new Set(out.filter(s => !isUntouchedSeed(s)).map(s => s.name));
+  out = out.filter(s => !(isUntouchedSeed(s) && ownNames.has(s.name)));
   return { sets: out, deleted: del };
 }
 async function syncNow() {
@@ -362,16 +365,121 @@ const SEEDS = [
     'confident\t/ˈkɒnfɪdənt/ — tự tin | Example: She feels more confident after practicing for the interview.',
   ] },
 ];
+// Các bộ bạn tạo ở máy nhà. Định dạng: "# Tên bộ" rồi mỗi dòng: tiếng Anh | phiên âm | tiếng Việt | ví dụ
+const SEED_TABLE = `
+# Job
+Hello everyone! | | Xin chào tất cả mọi người!
+My name is Linh. | | Tôi tên là Linh.
+I was born in Hai Phong, but I currently live and work in Hanoi. | | Tôi sinh ra ở Hải Phòng, nhưng hiện tại tôi đang sinh sống và làm việc tại Hà Nội.
+I work as a Quality Control Officer at ePass. | | Tôi làm việc với vị trí chuyên viên kiểm soát chất lượng (QC) tại ePass.
+I have worked at this company for three years. | | Tôi đã làm việc tại công ty này được 3 năm.
+My job is to check software products and make sure they work correctly. | | Công việc của tôi là kiểm tra các sản phẩm phần mềm và đảm bảo chúng hoạt động một cách chính xác.
+I have many friendly and helpful colleagues. | | Tôi có rất nhiều đồng nghiệp thân thiện và hay giúp đỡ.
+I think I am a hard-working, friendly, and patient person. | | Tôi nghĩ mình là một người chăm chỉ, thân thiện và kiên nhẫn.
+However, sometimes I am a little shy. | | Tuy nhiên, đôi khi tôi có một chút rụt rè, bẽn lẽn.
+I want to become more confident when communicating with other people. | | Tôi muốn trở nên tự tin hơn khi giao tiếp với người khác.
+In my free time, I often watch short videos on TikTok or Facebook. | | Vào thời gian rảnh, tôi thường xem các video ngắn trên TikTok hoặc Facebook.
+I am also interested in learning English and listening to music. | | Tôi cũng rất hứng thú với việc học tiếng Anh và nghe nhạc.
+I graduated from university with an engineering degree. | | Tôi đã tốt nghiệp đại học với tấm bằng kỹ sư.
+Currently, I am studying for a master's degree in Information Technology because I think it will help me in my future career. | | Hiện tại, tôi đang học thạc sĩ ngành Công nghệ thông tin vì tôi nghĩ nó sẽ giúp ích cho sự nghiệp tương lai của mình.
+My biggest goal is to improve my English and professional skills. | | Mục tiêu lớn nhất của tôi là cải thiện tiếng Anh và các kỹ năng chuyên môn.
+If I have more free time, I will study English every day. | | Nếu tôi có nhiều thời gian rảnh hơn, tôi sẽ học tiếng Anh mỗi ngày.
+I believe that learning English will give me more opportunities in the future. | | Tôi tin rằng việc học tiếng Anh sẽ mang lại cho tôi nhiều cơ hội hơn trong tương lai.
+Thank you for listening! | | Cảm ơn các bạn đã lắng nghe!
+# Introduce
+I work as a software tester at ePass. | | Tôi làm việc với vai trò là một chuyên viên kiểm thử phần mềm tại ePass.
+My main job is to test software and check new features. | | Công việc chính của tôi là kiểm thử phần mềm và kiểm tra các tính năng mới.
+I usually read the requirements and write test cases before testing. | | Tôi thường đọc tài liệu yêu cầu và viết các kịch bản kiểm thử trước khi tiến hành test.
+During testing, I check the software carefully to find bugs. | | Trong quá trình kiểm thử, tôi kiểm tra phần mềm thật cẩn thận để tìm ra các lỗi.
+When I find a bug, I report it to the developer. | | Khi tìm thấy một lỗi, tôi sẽ báo cáo nó cho lập trình viên.
+The developer will fix the bug, and then I check it again. | | Lập trình viên sẽ sửa lỗi đó, và sau đó tôi sẽ kiểm tra lại.
+I am responsible for testing features and reviewing test cases. | | Tôi chịu trách nhiệm kiểm thử các tính năng và xem xét lại các kịch bản kiểm thử.
+I work on different projects with my team. | | Tôi làm việc trong nhiều dự án khác nhau cùng với đội ngũ của mình.
+Sometimes, I have meetings with my team leader and other team members to discuss tasks and project progress. | | Thỉnh thoảng, tôi có các cuộc họp với trưởng nhóm và các thành viên khác để thảo luận về nhiệm vụ và tiến độ dự án.
+My job is sometimes busy, especially when the deadline is near. | | Công việc của tôi đôi khi khá bận rộn, đặc biệt là khi gần đến hạn chót hoàn thành.
+However, I enjoy my job because I can learn new things and improve my professional skills every day. | | Tuy nhiên, tôi rất yêu thích công việc của mình vì tôi có thể học hỏi những điều mới và nâng cao kỹ năng chuyên môn mỗi ngày.
+# Câu kiểm thử
+If I had more free time, I would study English every day. | | Nếu tôi có nhiều thời gian rảnh hơn, tôi sẽ học tiếng Anh mỗi ngày.
+hometown | /ˈhəʊmtaʊn/ | quê hương
+hard-working | | chăm chỉ
+However, sometimes I am a little shy. | | Tuy nhiên, đôi khi tôi hơi nhút nhát.
+I want to become more confident. | | Tôi muốn trở nên tự tin hơn.
+I am also interested in learning English and listening to music. | | Tôi cũng thích học tiếng Anh và nghe nhạc.
+learning English will give me more opportunities. | | Học tiếng Anh sẽ mang lại cho tôi nhiều cơ hội hơn.
+I often watch short videos. | | Tôi thường xem video ngắn.
+quality control officer | /ˈɒfɪsə(r)/ | nhân viên kiểm soát chất lượng.
+I often watch short videos on TikTok. | | Tôi thường xem video ngắn trên TikTok.
+because it will help me in my work in the future. | | bởi vì điều đó sẽ giúp ích cho công việc của tôi trong tương lai.
+to get a better job. | | để có được một công việc tốt hơn.
+He has lived here since 2020. | | Anh ấy đã sống ở đây từ năm 2020.
+I have worked at this company. | | Tôi đã làm việc tại công ty này.
+I am confident because I am hard-working. | | Tôi tự tin vì tôi chăm chỉ.
+My colleagues are friendly and helpful. | | Đồng nghiệp của tôi thân thiện và hay giúp đỡ.
+He doesn't write test cases. | | Anh ấy không viết các kịch bản kiểm thử.
+Do you work on Saturdays? | | Bạn có làm việc vào các ngày thứ Bảy không?
+# Kiểm thử
+software | /ˈsɒftweə(r)/ | phần mềm
+tester | /ˈtestə(r)/ | người kiểm thử
+test case | /ˈtest keɪs/ | kịch bản kiểm thử
+bug | /bʌɡ/ | lỗi phần mềm
+requirement | /rɪˈkwaɪəmənt/ | yêu cầu
+feature | /ˈfiːtʃə(r)/ | tính năng
+check | /tʃek/ | kiểm tra
+review | /rɪˈvjuː/ | rà soát, xem xét
+report | /rɪˈpɔːt/ | báo cáo
+fix | /fɪks/ | sửa lỗi
+developer | /dɪˈveləpə(r)/ | lập trình viên
+deadline | /ˈdedlaɪn/ | hạn chót
+project | /ˈprɒdʒekt/ | dự án
+team leader | /tiːm ˈliːdə(r)/ | trưởng nhóm
+meeting | /ˈmiːtɪŋ/ | cuộc họp
+be responsible for | /rɪˈspɒnsəbl/ | chịu trách nhiệm về
+task | /tɑːsk/ | nhiệm vụ, đầu việc
+usually | /ˈjuːʒuəli/ | thường xuyên
+sometimes | /ˈsʌmtaɪmz/ | thỉnh thoảng
+busy | /ˈbɪzi/ | bận
+# Bug
+I want to become more confident. | | tôi muốn trở nên tự tin hơn.
+I am also interested in learning English and listening to music. | | tôi cũng thích học tiếng anh và nghe nhạc.
+learning English will give me more opportunities. | | việc học tiếng anh sẽ mang lại cho tôi nhiều cơ hội hơn.
+I often watch short videos. | | tôi thường xem các video ngắn.
+quality control officer | | nhân viên kiểm soát chất lượng
+I often watch short videos on TikTok. | | tôi thường xem các video ngắn trên tiktok.
+because it will help me in my work in the future. | | bởi vì nó sẽ giúp ích cho công việc của tôi trong tương lai.
+to get a better job. | | để có một công việc tốt hơn.
+He has lived here since 2020. | | anh ấy sống ở đây từ năm 2020.
+I have worked at this company. | | tôi đã làm việc tại công ty này.
+I am confident because I am hard-working. | | tôi tự tin vì tôi chăm chỉ.
+My colleagues are friendly and helpful. | | đồng nghiệp của tôi rất thân thiện và sẵn sàng giúp đỡ.
+`;
+const SEED_IDS = { 'Job': 'seed-job', 'Introduce': 'seed-introduce', 'Câu kiểm thử': 'seed-cau-kiem-thu', 'Kiểm thử': 'seed-kiem-thu', 'Bug': 'seed-bug' };
+function tableSeeds() {
+  const out = []; let cur = null;
+  for (const line of SEED_TABLE.split('\n')) {
+    if (!line.trim()) continue;
+    if (line.startsWith('# ')) { const name = line.slice(2).trim(); cur = { id: SEED_IDS[name], name, cards: [] }; out.push(cur); continue; }
+    const [en, ipa = '', vi = '', example = ''] = line.split('|').map(x => x.trim());
+    cur.cards.push({ id: uid(), en, ipa, vi, example, audio: '' });
+  }
+  return out;
+}
+const isUntouchedSeed = s => String(s.id).startsWith('seed-') && s.updated === 1;
 function seedSets() {
   let done = [];
   try { done = JSON.parse(localStorage.getItem('vocab_seeded') || '[]'); } catch (e) {}
   const added = [];
-  for (const sd of SEEDS) {
-    if (done.includes(sd.id) || sets.some(s => s.id === sd.id)) continue; // đã nạp rồi (kể cả khi bạn đã xoá) thì thôi
+  const all = [
+    ...SEEDS.map(sd => ({ id: sd.id, name: sd.name, cards: parseList(sd.text.join('\n')) })),
+    ...tableSeeds(),
+  ];
+  for (const sd of all) {
+    // đã nạp rồi (kể cả khi bạn đã xoá), hoặc máy này đã có bộ cùng tên → bỏ qua
+    if (done.includes(sd.id) || sets.some(s => s.id === sd.id || s.name === sd.name)) { if (!done.includes(sd.id)) done.push(sd.id); continue; }
     // updated = 1 (rất cũ) để bản trên Google Sheet (nếu bạn đã sửa ở máy khác) luôn được ưu tiên
-    const s = { id: sd.id, name: sd.name, cards: parseList(sd.text.join('\n')), created: Date.now(), updated: 1 };
+    const s = { ...sd, created: Date.now(), updated: 1 };
     sets.push(s); added.push(s); done.push(sd.id);
   }
+  lsSet('vocab_seeded', done);
   if (!added.length) return;
   const keepOld = () => { lsSet(KEY, sets); added.forEach(s => { if (sets.includes(s)) snap[s.id] = setBody(s); }); };
   keepOld();
