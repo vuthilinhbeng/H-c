@@ -68,15 +68,102 @@ th{font-size:13px;color:var(--muted);font-weight:600}
 </style>
 </head>
 <body>
-<header><h1 onclick="go('home')">📚 Học Từ Vựng</h1></header>
+<header><h1 onclick="go('home')">📚 Học Từ Vựng</h1>
+  <button id="syncBtn" class="ghost small" style="margin-left:auto" onclick="go('sync')">☁️ Đồng bộ</button></header>
 <main id="app"></main>
 
 <script>
 // ===================== Storage =====================
-const KEY = 'vocab_sets_v1';
-let sets = [];
-try { sets = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { sets = []; }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(sets)); } catch (e) { alert('Không lưu được dữ liệu: ' + e.message); } }
+const KEY = 'vocab_sets_v1', DEL_KEY = 'vocab_deleted', URL_KEY = 'vocab_sync_url';
+const lsGet = (k, def) => { try { const v = localStorage.getItem(k); return v == null ? def : JSON.parse(v); } catch (e) { return def; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+let sets = lsGet(KEY, []) || [];
+let deleted = lsGet(DEL_KEY, {}) || {};   // id bộ từ đã xoá → thời điểm xoá (để máy khác cũng xoá theo)
+// Ảnh chụp nội dung từng bộ lần lưu trước → biết bộ nào vừa đổi để đóng dấu thời gian
+let snap = {};
+const setBody = s => JSON.stringify({ ...s, updated: undefined });
+function takeSnap() { snap = {}; sets.forEach(s => snap[s.id] = setBody(s)); }
+takeSnap();
+function save() {
+  const now = Date.now();
+  const ids = new Set(sets.map(s => s.id));
+  for (const s of sets) if (snap[s.id] !== setBody(s)) s.updated = now;
+  for (const id in snap) if (!ids.has(id)) deleted[id] = now;
+  takeSnap();
+  if (!lsSet(KEY, sets) || !lsSet(DEL_KEY, deleted)) toast('Không lưu được vào trình duyệt này.');
+  scheduleSync();
+}
+
+// ===================== Đồng bộ Google Sheet =====================
+let syncUrl = lsGet(URL_KEY, '') || '';
+let syncTimer = null, syncing = false, syncAgain = false, syncState = { ok: null, msg: '', at: 0 };
+function scheduleSync() { if (!syncUrl) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 1500); }
+// Gộp 2 bản: mỗi bộ lấy bản sửa sau cùng; bộ đã xoá thì bỏ
+function mergeData(a, b) {
+  const del = { ...(a.deleted || {}) };
+  for (const k in (b.deleted || {})) del[k] = Math.max(del[k] || 0, b.deleted[k]);
+  const map = new Map();
+  for (const s of [...(a.sets || []), ...(b.sets || [])]) {
+    const cur = map.get(s.id);
+    if (!cur || (s.updated || 0) > (cur.updated || 0)) map.set(s.id, s);
+  }
+  const out = [...map.values()].filter(s => !(del[s.id] >= (s.updated || 0)));
+  return { sets: out, deleted: del };
+}
+async function syncNow() {
+  if (!syncUrl) return;
+  if (syncing) { syncAgain = true; return; }
+  syncing = true; setSyncState(null, 'Đang đồng bộ...');
+  try {
+    const r = await fetchT(syncUrl + (syncUrl.includes('?') ? '&' : '?') + 't=' + Date.now(), 20000);
+    const cloud = await r.json();
+    if (cloud.error) throw new Error(cloud.error);
+    const merged = mergeData({ sets, deleted }, cloud);
+    const changedLocal = JSON.stringify(merged.sets) !== JSON.stringify(sets) || JSON.stringify(merged.deleted) !== JSON.stringify(deleted);
+    if (changedLocal) {
+      sets = merged.sets; deleted = merged.deleted; takeSnap();
+      lsSet(KEY, sets); lsSet(DEL_KEY, deleted);
+      if (state.view === 'home' || (state.view === 'set' && state.tab === 'list' && !document.activeElement?.matches('input'))) render();
+    }
+    const cloudSame = JSON.stringify({ sets: cloud.sets || [], deleted: cloud.deleted || {} }) === JSON.stringify(merged);
+    if (!cloudSame) {
+      const p = await fetchT2(syncUrl, JSON.stringify({ action: 'save', data: merged }));
+      if (!p.ok) throw new Error(p.error || 'Lưu lên Google Sheet thất bại');
+    }
+    setSyncState(true, 'Đã đồng bộ');
+  } catch (e) {
+    setSyncState(false, 'Chưa đồng bộ được (' + (e.name === 'AbortError' ? 'mạng chậm' : e.message) + '). Dữ liệu vẫn lưu trên máy, sẽ thử lại.');
+    clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 30000);
+  } finally {
+    syncing = false;
+    if (syncAgain) { syncAgain = false; scheduleSync(); }
+  }
+}
+async function fetchT2(url, text) {
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 30000);
+  try { const r = await fetch(url, { method: 'POST', body: text, signal: ctl.signal }); return await r.json(); }
+  finally { clearTimeout(tm); }
+}
+function setSyncState(ok, msg) {
+  syncState = { ok, msg, at: Date.now() };
+  const b = $('#syncBtn');
+  if (b) b.textContent = !syncUrl ? '☁️ Đồng bộ' : ok === null ? '⏳ Đang đồng bộ' : ok ? '✅ Đã đồng bộ' : '⚠️ Chưa đồng bộ';
+  const el = $('#syncStatus'); if (el) el.textContent = msg + (ok ? ' lúc ' + new Date().toLocaleTimeString('vi-VN') : '');
+}
+// Link cài đặt: mở .../#sync=<url> trên máy mới là tự kết nối
+(function readSyncHash() {
+  const m = location.hash.match(/^#sync=(.+)$/);
+  if (!m) return;
+  const u = decodeURIComponent(m[1]);
+  if (validSyncUrl(u)) { syncUrl = u; lsSet(URL_KEY, u); }
+  history.replaceState(null, '', location.pathname + location.search);
+})();
+function validSyncUrl(u) { return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u); }
+window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleSync(); });
+function toast(t) {
+  const d = document.createElement('div'); d.className = 'toast'; d.textContent = t;
+  document.body.appendChild(d); setTimeout(() => d.remove(), 3500);
+}
 const uid = () => Math.random().toString(36).slice(2, 10);
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -281,15 +368,17 @@ function seedSets() {
   const added = [];
   for (const sd of SEEDS) {
     if (done.includes(sd.id) || sets.some(s => s.id === sd.id)) continue; // đã nạp rồi (kể cả khi bạn đã xoá) thì thôi
-    const s = { id: sd.id, name: sd.name, cards: parseList(sd.text.join('\n')), created: Date.now() };
+    // updated = 1 (rất cũ) để bản trên Google Sheet (nếu bạn đã sửa ở máy khác) luôn được ưu tiên
+    const s = { id: sd.id, name: sd.name, cards: parseList(sd.text.join('\n')), created: Date.now(), updated: 1 };
     sets.push(s); added.push(s); done.push(sd.id);
   }
   if (!added.length) return;
-  save();
-  try { localStorage.setItem('vocab_seeded', JSON.stringify(done)); } catch (e) {}
+  const keepOld = () => { lsSet(KEY, sets); added.forEach(s => { if (sets.includes(s)) snap[s.id] = setBody(s); }); };
+  keepOld();
+  lsSet('vocab_seeded', done);
   // lấy file âm thanh giọng thật cho các từ đơn (chạy ngầm)
   const words = added.flatMap(s => s.cards).filter(c => c.en.split(' ').length <= 3);
-  enrich(words).then(() => { save(); });
+  enrich(words).then(keepOld);
 }
 
 // ===================== Render =====================
@@ -298,7 +387,144 @@ function render() {
   if (state.view === 'home') return renderHome(app);
   if (state.view === 'edit') return renderEdit(app);
   if (state.view === 'set') return renderSet(app);
+  if (state.view === 'sync') return renderSync(app);
 }
+
+// ---------- Màn hình đồng bộ ----------
+function renderSync(app) {
+  if (syncUrl) {
+    const setupLink = location.origin + location.pathname + '#sync=' + encodeURIComponent(syncUrl);
+    app.innerHTML = `
+      <div class="card">
+        <h2 style="margin-top:0">☁️ Đồng bộ Google Sheet</h2>
+        <p>Máy này đã kết nối. Mọi bộ từ được tự lưu lên Google Sheet của bạn và tự lấy về khi mở web ở máy khác.</p>
+        <div class="status" id="syncStatus">${esc(syncState.msg || '')}</div>
+        <div class="row" style="margin-top:12px">
+          <button onclick="syncNow()">Đồng bộ ngay</button>
+          <button class="ghost" onclick="go('home')">Về trang chủ</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Kết nối máy khác / điện thoại</h3>
+        <p class="muted">Gửi link dưới đây sang máy kia (qua Zalo, email...) rồi mở link đó <b>một lần</b>. Máy đó sẽ tự kết nối. Đừng chia sẻ link này cho người khác: ai có link đều sửa được bộ từ của bạn.</p>
+        <textarea id="setupLink" readonly style="min-height:90px" onclick="this.select()">${esc(setupLink)}</textarea>
+        <div class="row" style="margin-top:8px"><button class="ghost small" onclick="copyText('setupLink')">📋 Chép link</button></div>
+      </div>
+      <div class="card">
+        <button class="danger small" onclick="disconnectSync()">Ngắt kết nối trên máy này</button>
+        <div class="hint" style="margin-top:6px">Chỉ ngắt ở máy này. Dữ liệu trên Google Sheet và trên máy vẫn giữ nguyên.</div>
+      </div>`;
+    setSyncState(syncState.ok, syncState.msg);
+    return;
+  }
+  app.innerHTML = `
+    <div class="card">
+      <h2 style="margin-top:0">☁️ Đồng bộ Google Sheet</h2>
+      <p>Lưu bộ từ vào một Google Sheet của bạn để không bị mất, và dùng chung trên máy nhà, máy công ty, điện thoại. Chỉ cần làm <b>một lần</b> (khoảng 5 phút).</p>
+      <ol style="padding-left:20px;line-height:1.7">
+        <li>Mở <a href="https://sheets.new" target="_blank" rel="noopener">sheets.new</a> (tạo Google Sheet mới), đặt tên ví dụ <b>Học Từ Vựng</b>.</li>
+        <li>Trên menu chọn <b>Tiện ích mở rộng → Apps Script</b> (Extensions → Apps Script).</li>
+        <li>Xoá hết code có sẵn, dán đoạn code bên dưới vào, bấm 💾 <b>Lưu</b>.</li>
+        <li>Bấm <b>Triển khai → Tùy chọn triển khai mới</b> (Deploy → New deployment). Bấm ⚙️ chọn loại <b>Ứng dụng web</b> (Web app).</li>
+        <li>Mục <i>Thực thi dưới dạng</i>: <b>Tôi</b> (Me). Mục <i>Người có quyền truy cập</i>: <b>Bất kỳ ai</b> (Anyone). Bấm <b>Triển khai</b>.</li>
+        <li>Bấm <b>Cấp quyền truy cập</b>, chọn tài khoản Google của bạn. Nếu hiện "Google chưa xác minh ứng dụng này": bấm <b>Nâng cao → Đi tới ... (không an toàn)</b> → <b>Cho phép</b>. (Đây là code của chính bạn, chỉ đọc/ghi Sheet này.)</li>
+        <li>Chép <b>URL ứng dụng web</b> (dạng <code>https://script.google.com/macros/s/.../exec</code>) và dán vào ô dưới cùng.</li>
+      </ol>
+      <textarea id="gsCode" readonly style="min-height:160px" onclick="this.select()">${esc(GS_CODE)}</textarea>
+      <div class="row" style="margin-top:8px"><button class="ghost small" onclick="copyText('gsCode')">📋 Chép code</button></div>
+      <label class="muted" style="display:block;margin-top:16px">URL ứng dụng web</label>
+      <input id="syncUrlInput" placeholder="https://script.google.com/macros/s/.../exec" style="margin-top:6px">
+      <div class="row" style="margin-top:12px">
+        <button onclick="connectSync()">Kết nối</button>
+        <button class="ghost" onclick="go('home')">Để sau</button>
+      </div>
+      <div class="status" id="syncStatus"></div>
+    </div>`;
+}
+async function connectSync() {
+  const u = $('#syncUrlInput').value.trim();
+  const st = $('#syncStatus');
+  if (!validSyncUrl(u)) { st.textContent = 'URL chưa đúng. URL phải bắt đầu bằng https://script.google.com/macros/s/ và kết thúc bằng /exec.'; return; }
+  st.textContent = 'Đang kiểm tra kết nối...';
+  try {
+    const r = await fetchT(u + '?t=' + Date.now(), 20000);
+    const d = await r.json();
+    if (!Array.isArray(d.sets)) throw new Error('phản hồi lạ');
+  } catch (e) {
+    st.textContent = 'Không kết nối được. Kiểm tra lại bước 5 (Người có quyền truy cập: Bất kỳ ai) và bước 6 (đã cấp quyền chưa).';
+    return;
+  }
+  syncUrl = u; lsSet(URL_KEY, u);
+  await syncNow();
+  toast('Đã kết nối Google Sheet');
+  render();
+}
+function disconnectSync() {
+  syncUrl = ''; try { localStorage.removeItem(URL_KEY); } catch (e) {}
+  syncState = { ok: null, msg: '', at: 0 }; setSyncState(null, ''); render();
+}
+function copyText(id) {
+  const el = $('#' + id); el.select();
+  const done = () => toast('Đã chép');
+  if (navigator.clipboard) navigator.clipboard.writeText(el.value).then(done, () => { document.execCommand('copy'); done(); });
+  else { document.execCommand('copy'); done(); }
+}
+const GS_CODE = `// Học Từ Vựng – lưu dữ liệu vào Google Sheet này
+function doGet() {
+  return json_(read_());
+}
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var req = JSON.parse(e.postData.contents);
+    if (req.action === 'save') {
+      write_(req.data);
+      writeView_(req.data);
+      return json_({ ok: true });
+    }
+    return json_({ ok: false, error: 'unknown action' });
+  } catch (err) {
+    return json_({ ok: false, error: String(err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+function sheet_(name) {
+  var ss = SpreadsheetApp.getActive();
+  return ss.getSheetByName(name) || ss.insertSheet(name);
+}
+// Dữ liệu gốc (JSON) – đừng sửa tay trang "_data"
+function read_() {
+  var sh = sheet_('_data');
+  var n = sh.getLastRow();
+  if (!n) return { sets: [], deleted: {} };
+  var txt = sh.getRange(1, 1, n, 1).getValues().map(function (r) { return r[0]; }).join('');
+  return JSON.parse(txt);
+}
+function write_(data) {
+  var sh = sheet_('_data');
+  sh.clearContents();
+  var txt = JSON.stringify(data), rows = [];
+  for (var i = 0; i < txt.length; i += 40000) rows.push([txt.slice(i, i + 40000)]);
+  if (rows.length) sh.getRange(1, 1, rows.length, 1).setNumberFormat('@').setValues(rows);
+}
+// Trang "Tu vung" để bạn xem danh sách từ (chỉ để xem)
+function writeView_(data) {
+  var sh = sheet_('Tu vung');
+  sh.clearContents();
+  var rows = [['Bộ từ', 'Tiếng Anh', 'Phiên âm', 'Tiếng Việt', 'Ví dụ']];
+  (data.sets || []).forEach(function (s) {
+    (s.cards || []).forEach(function (c) {
+      rows.push([s.name, c.en, c.ipa || '', c.vi || '', c.example || '']);
+    });
+  });
+  sh.getRange(1, 1, rows.length, 5).setNumberFormat('@').setValues(rows);
+  sh.setFrozenRows(1);
+}
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}`;
 
 function renderHome(app) {
   app.innerHTML = `
@@ -306,6 +532,10 @@ function renderHome(app) {
       <h2 style="margin:0">Bộ từ vựng của bạn</h2>
       <button onclick="go('edit',{setId:null})">+ Tạo bộ mới</button>
     </div>
+    ${syncUrl ? '' : `<div class="card" style="border:2px dashed var(--pri)">
+      <b>⚠️ Bộ từ đang chỉ lưu trong trình duyệt này.</b>
+      <div class="muted" style="margin:4px 0 10px">Đổi máy, xoá dữ liệu duyệt web hoặc mở bằng app khác là không thấy nữa. Kết nối Google Sheet để lưu an toàn và dùng chung mọi máy.</div>
+      <button class="small" onclick="go('sync')">☁️ Kết nối Google Sheet</button></div>`}
     ${sets.length ? sets.map(s => `
       <div class="card set-item" onclick="go('set',{setId:'${s.id}',tab:'list'})">
         <div><b style="font-size:18px">${esc(s.name)}</b><div class="muted">${s.cards.length} thuật ngữ</div></div>
@@ -640,6 +870,8 @@ function importAll(input) {
 try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 seedSets();
 render();
+setSyncState(null, syncUrl ? 'Đang đồng bộ...' : '');
+if (syncUrl) syncNow();
 </script>
 </body>
 </html>
